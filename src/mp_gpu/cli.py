@@ -96,6 +96,21 @@ def _gpu_main(phys_id, work_q, report_q, opt):
         raise
 
 
+def raise_nofile_limit():
+    """Each stream holds its video file open and each NVDEC decoder ~3 /dev/nvidia* handles, so 256 streams/GPU
+    need ~1100 fds per worker: past the common soft limit of 1024. Raise the soft limit to the hard limit
+    (inherited by the GPU workers)."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = hard if hard != resource.RLIM_INFINITY else max(soft, 1 << 20)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+        return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    except Exception:  # noqa
+        return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="mp-gpu", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("inputs", nargs="*", help="video files and/or folders (searched recursively)")
@@ -144,6 +159,12 @@ def main(argv=None):
     order = sorted(range(len(todo)), key=lambda i: -durs[i])      # longest first: shortens the tail
     jobs = [dict(path=todo[i][0], out=todo[i][1], dur=durs[i]) for i in order]
     total = sum(durs)
+
+    nofile = raise_nofile_limit()
+    need = a.streams * 5 + 100               # rough per-worker fd use (file + NVDEC handles per stream)
+    if nofile is not None and nofile < need:
+        print(f"mp-gpu: warning: open-file limit is {nofile}, but {a.streams} streams/GPU need ~{need}; "
+              f"lower --streams or raise the limit (ulimit -n)", flush=True)
 
     gpus = visible_gpus(a.gpus)
     if not gpus:

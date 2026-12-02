@@ -29,6 +29,9 @@ from .pose_io import save_npz, save_pose
 NVDEC_CODECS = {"h264", "hevc", "vp9", "av1"}
 NVDEC_PIXFMTS = {"yuv420p", "yuvj420p"}
 STOP = "__STOP__"
+# PyNvVideoCodec is not thread-safe when several threads create/decode/destroy decoders on one CUDA context:
+# with --decode-threads > 1 this segfaulted intermittently in Decode() while hundreds of decoders opened at once.
+_NVDEC_LOCK = threading.Lock()
 
 
 def cuda_context():
@@ -232,8 +235,9 @@ class DecodeWorker(threading.Thread):
             if use_nvdec:
                 try:
                     dmx = nvc.CreateDemuxer(filename=path)
-                    dec = nvc.CreateDecoder(gpuid=0, codec=dmx.GetNvCodecId(), cudacontext=self.ctx,
-                                            cudastream=torch.cuda.current_stream().cuda_stream, usedevicememory=True)
+                    with _NVDEC_LOCK:
+                        dec = nvc.CreateDecoder(gpuid=0, codec=dmx.GetNvCodecId(), cudacontext=self.ctx,
+                                                cudastream=torch.cuda.current_stream().cuda_stream, usedevicememory=True)
                     src = _Src("nvdec", iter(dmx), dec, step, m["n"], cost, discard=m["discard"])
                 except Exception as e:  # noqa
                     if opt["decoder"] == "nvdec":
@@ -261,6 +265,9 @@ class DecodeWorker(threading.Thread):
             self.budget.release(st.cost)
             if st.container is not None:
                 st.container.close()
+            if st.dec is not None:
+                with _NVDEC_LOCK:                # the decoder is destroyed here (last reference)
+                    st.dec = None
         self.state[id(slot)] = None
 
     def _pump(self, slot):
@@ -279,13 +286,15 @@ class DecodeWorker(threading.Thread):
             return
         while not st.pend:
             pkt = next(st.it, None)
-            frames = st.dec.Decode(pkt if pkt is not None else nvc.PacketData())
-            for f in frames:
-                r = st.raw_i; st.raw_i += 1
-                if r in st.discard:              # edit-list discard: PyAV never outputs this frame
-                    continue
-                if st.keep():
-                    st.pend.append(torch.from_dlpack(f).clone())
+            with _NVDEC_LOCK:
+                frames = st.dec.Decode(pkt if pkt is not None else nvc.PacketData())
+                for f in frames:
+                    r = st.raw_i; st.raw_i += 1
+                    if r in st.discard:          # edit-list discard: PyAV never outputs this frame
+                        continue
+                    if st.keep():
+                        st.pend.append(torch.from_dlpack(f).clone())
+                frames = f = None                 # drop decoder-surface refs inside the lock
             if pkt is None:
                 if not st.pend:
                     slot.q.append(("end", None))

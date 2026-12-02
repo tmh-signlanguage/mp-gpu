@@ -121,7 +121,8 @@ def main(argv=None):
                     help="count a person only if at least this fraction of the largest person's size")
     ap.add_argument("--persons-min-share", type=float, default=0.1,
                     help="flag a video if >= this share of checked frames have 2+ people")
-    ap.add_argument("--decode-threads", type=int, default=8, help="decode threads per GPU")
+    ap.add_argument("--decode-threads", type=int, default=1,
+                    help="decode threads per GPU (default 1: as fast as 8 on short clips)")
     ap.add_argument("--depth", type=int, default=4, help="decoded frames buffered per stream")
     ap.add_argument("--exts", default=",".join(e[1:] for e in VIDEO_EXTS), help="video extensions for folder search")
     a = ap.parse_args(argv)

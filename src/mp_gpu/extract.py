@@ -338,19 +338,22 @@ class DecodeWorker(threading.Thread):
                 time.sleep(0.001)
 
 
-def pack_outputs(out, wh):
-    """Step outputs -> data [S,576,3], conf [S,576] in pose_format holistic layout (on GPU)."""
+def pack_outputs(out, wh, world=False):
+    """Step outputs -> data [S,P,3], conf [S,P] in pose_format holistic layout (on GPU): P = 543, or 576 with
+    the body world landmarks appended. World landmarks stay in metres (pose_format scales them by W/H too)."""
     W = wh[:, 0].float()[:, None]; H = wh[:, 1].float()[:, None]
 
-    def xy(p, ok, conf=None):
-        d = torch.stack([p[..., 0] * W, p[..., 1] * H, p[..., 2]], -1) * ok[:, None, None]
+    def xy(p, ok, conf=None, scale=True):
+        d = (torch.stack([p[..., 0] * W, p[..., 1] * H, p[..., 2]], -1) if scale else p[..., :3]) * ok[:, None, None]
         c = (conf if conf is not None else torch.ones_like(p[..., 0])) * ok[:, None]
         return d, c
     b, bc = xy(out["pose"], out["pose_ok"], out["pose"][..., 3])
-    w, wc = xy(out["world"], out["pose_ok"], out["world"][..., 3])
     f, fc = xy(out["face"], out["face_ok"])
     l, lc = xy(out["lhand"], out["lhand_ok"])
     r, rc = xy(out["rhand"], out["rhand_ok"])
+    if not world:
+        return torch.cat([b, f, l, r], 1), torch.cat([bc, fc, lc, rc], 1)
+    w, wc = xy(out["world"], out["pose_ok"], out["world"][..., 3], scale=False)
     return torch.cat([b, f, l, r, w], 1), torch.cat([bc, fc, lc, rc, wc], 1)
 
 
@@ -367,10 +370,10 @@ class Spill:
     """Per-video results, spilled to a temp file next to the output every CHUNK frames, so host RAM stays
     flat however long the videos in flight are (in RAM they cost ~1 GB per hour of 30 fps video)."""
     CHUNK = 512
-    NP = 576
 
-    def __init__(self, out_base):
+    def __init__(self, out_base, npoints):
         self.path = out_base + ".mp-gpu-tmp"
+        self.NP = npoints
         self.buf = []; self.n = 0; self.started = False
 
     def add(self, d, c):
@@ -393,7 +396,7 @@ class Spill:
         self.flush()
 
     def read(self):
-        """-> data [T,576,3], conf [T,576]; removes the temp file."""
+        """-> data [T,P,3], conf [T,P]; removes the temp file."""
         a = np.fromfile(self.path, np.float32).reshape(-1, 4 * self.NP)
         self.discard()
         return a[:, :3 * self.NP].reshape(-1, self.NP, 3), a[:, 3 * self.NP:]
@@ -438,6 +441,8 @@ def run_worker(work_q, report_q, opt):
     res = [None] * S
     psamp = [None] * S           # per stream: [(t, n_persons)] for the multi-person check
     p_int = opt.get("persons_interval") or 0.0
+    world = bool(opt.get("world"))
+    npoints = 576 if world else 543
     sec_acc = 0.0; frames_acc = 0; last = time.time()
 
     def finish(m, sp, ps):
@@ -468,7 +473,7 @@ def run_worker(work_q, report_q, opt):
                     continue
                 item = sl.q.popleft()
                 if isinstance(item, tuple) and item[0] == "start":
-                    meta[s] = item[1]; res[s] = Spill(item[1]["out"]); psamp[s] = []; fresh[s] = True
+                    meta[s] = item[1]; res[s] = Spill(item[1]["out"], npoints); psamp[s] = []; fresh[s] = True
                     meta[s]["k"] = 0; meta[s]["next_check"] = 0.0
                     continue
                 if isinstance(item, tuple) and item[0] == "end":
@@ -508,7 +513,7 @@ def run_worker(work_q, report_q, opt):
                                     [meta[s]["lut"] if active_l[s] else None for s in range(S)], dev)
         hol.reset(fresh.to(dev) & active)
         out = hol.step(table, wh, active)
-        d, c = pack_outputs(out, wh)
+        d, c = pack_outputs(out, wh, world)
         check = []                       # streams whose current frame is due for the multi-person check
         if p_int > 0:
             for s in range(S):

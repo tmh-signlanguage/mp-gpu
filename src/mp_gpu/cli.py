@@ -118,6 +118,8 @@ def main(argv=None):
     ap.add_argument("--list", help="text file with one video path per line")
     ap.add_argument("--format", default="npz", choices=["npz", "pose", "both"],
                     help="npz: lossless numpy (default); pose: pose_format .pose; both")
+    ap.add_argument("--world", action="store_true",
+                    help="also save the 33 body world landmarks (metres, hip-centred) as POSE_WORLD_LANDMARKS")
     ap.add_argument("--overwrite", action="store_true", help="re-extract videos whose output already exists")
     ap.add_argument("--gpus", help="comma-separated GPU ids (default: all visible GPUs)")
     ap.add_argument("--streams", type=int, default=256, help="videos processed concurrently per GPU (default 256)")
@@ -180,7 +182,7 @@ def main(argv=None):
         work_q.put("__STOP__")
     opt = dict(streams=a.streams, half=a.half, backend=a.backend, decoder=a.decoder, color=a.color,
                target_fps=a.target_fps, decode_mem_gb=a.decode_mem_gb, decode_threads=a.decode_threads,
-               depth=a.depth, format=a.format, persons_interval=a.persons_interval,
+               depth=a.depth, format=a.format, world=a.world, persons_interval=a.persons_interval,
                persons_min_rel=a.persons_min_rel, persons_min_share=a.persons_min_share)
     procs = []
     for r, g in enumerate(gpus):

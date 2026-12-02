@@ -31,17 +31,17 @@ On first use, TensorRT engines are built for your GPU model: a one-time job of 5
 
 ## Output
 
-The output is one file per video, `OUT/<relative path>/<video file name>.npz`, holding the same 576 points as `pose_format.utils.holistic`:
+The output is one file per video, `OUT/<relative path>/<video file name>.npz`, holding the points of `pose_format.utils.holistic`: 543 by default, 576 with `--world`:
 
 | field | shape | content |
 |---|---|---|
-| `data` | float32 [T, 576, 3] | x, y in pixels, z as in pose_format. Order: body 33, face 468, left hand 21, right hand 21, body world 33 |
-| `conf` | float32 [T, 576] | visibility (body/world), 1/0 presence (face/hands) |
+| `data` | float32 [T, P, 3] | x, y in pixels, z as in pose_format. Order: body 33, face 468, left hand 21, right hand 21 (P = 543); with `--world` also body world 33 (P = 576), in metres, hip-centred |
+| `conf` | float32 [T, P] | visibility (body/world), 1/0 presence (face/hands) |
 | `fps`, `width`, `height` | scalars | |
 | `components`, `points` | str arrays | component names and `"COMPONENT/POINT"` per column |
 | `persons_t`, `persons_n` | float32 [K], int8 [K] | multi-person check: time (s) of each checked frame and number of people found |
 
-Missing parts are zeros with `conf = 0`. Use `--format pose` (or `both`) for pose_format `.pose` files instead.
+Missing parts are zeros with `conf = 0`. The world landmarks are saved only with `--world`, and are kept in metres: pose_format multiplies them by the frame width and height like the image landmarks, which mp-gpu does not do. Use `--format pose` (or `both`) for pose_format `.pose` files instead.
 
 ```python
 import numpy as np
